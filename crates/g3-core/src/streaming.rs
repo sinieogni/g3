@@ -177,6 +177,7 @@ impl Default for StreamingState {
 pub struct IterationState {
     pub parser: StreamingToolParser,
     pub current_response: String,
+    pub current_reasoning: String,
     pub tool_executed: bool,
     pub chunks_received: usize,
     pub raw_chunks: Vec<String>,
@@ -191,6 +192,7 @@ impl IterationState {
         Self {
             parser: StreamingToolParser::new(),
             current_response: String::new(),
+            current_reasoning: String::new(),
             tool_executed: false,
             chunks_received: 0,
             raw_chunks: Vec::new(),
@@ -204,9 +206,10 @@ impl IterationState {
     pub fn record_chunk(&mut self, chunk: &g3_providers::CompletionChunk) {
         if self.chunks_received < 20 || chunk.finished {
             self.raw_chunks.push(format!(
-                "Chunk #{}: content={:?}, finished={}, tool_calls={:?}",
+                "Chunk #{}: content={:?}, reasoning={:?}, finished={}, tool_calls={:?}",
                 self.chunks_received + 1,
                 chunk.content,
+                chunk.reasoning_content,
                 chunk.finished,
                 chunk.tool_calls
             ));
@@ -661,6 +664,17 @@ pub fn is_turn_dedup_exempt_tool(tool_name: &str) -> bool {
     matches!(tool_name, "research_status")
 }
 
+/// True when the current tool fingerprint exactly matches the most recently
+/// executed tool in this turn. This is intentionally narrower than "seen
+/// anywhere in the turn" so legitimate reruns after an intervening edit or
+/// different tool remain allowed.
+pub fn is_consecutive_turn_duplicate(
+    last_executed_fingerprint: Option<&str>,
+    current_fingerprint: &str,
+) -> bool {
+    last_executed_fingerprint == Some(current_fingerprint)
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DedupTextResult {
     pub content: String,
@@ -957,6 +971,22 @@ mod tests {
     fn test_turn_dedup_exempt_tool() {
         assert!(is_turn_dedup_exempt_tool("research_status"));
         assert!(!is_turn_dedup_exempt_tool("shell"));
+    }
+
+    #[test]
+    fn test_consecutive_turn_duplicate_detected() {
+        assert!(is_consecutive_turn_duplicate(
+            Some("shell|{\"command\":\"pytest\"}"),
+            "shell|{\"command\":\"pytest\"}"
+        ));
+    }
+
+    #[test]
+    fn test_consecutive_turn_duplicate_allows_repeat_after_other_tool() {
+        assert!(!is_consecutive_turn_duplicate(
+            Some("str_replace|{\"path\":\"foo.rs\"}"),
+            "shell|{\"command\":\"pytest\"}"
+        ));
     }
 
     #[test]

@@ -213,6 +213,9 @@ impl ContextWindow {
     /// compaction to never trigger.
     pub fn estimate_message_tokens(message: &Message) -> u32 {
         let mut total = Self::estimate_tokens(&message.content);
+        if let Some(reasoning_content) = &message.reasoning_content {
+            total += Self::estimate_tokens(reasoning_content);
+        }
         for tc in &message.tool_calls {
             // Serialize the input Value to a string for size estimation.
             // Tool call inputs are always JSON/structured, so use the

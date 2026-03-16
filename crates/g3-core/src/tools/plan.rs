@@ -12,8 +12,8 @@ use anyhow::{anyhow, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::fmt;
-use std::path::PathBuf;
 use std::path::Path;
+use std::path::PathBuf;
 use tracing::debug;
 
 use crate::paths::{ensure_session_dir, get_session_logs_dir};
@@ -107,20 +107,26 @@ pub struct Checks {
 impl Checks {
     /// Validate all checks (1 happy, 1+ negative, 1+ boundary).
     pub fn validate(&self) -> Result<()> {
-        self.happy.validate().map_err(|e| anyhow!("happy check: {}", e))?;
-        
+        self.happy
+            .validate()
+            .map_err(|e| anyhow!("happy check: {}", e))?;
+
         if self.negative.is_empty() {
             return Err(anyhow!("at least one negative check is required"));
         }
         for (i, check) in self.negative.iter().enumerate() {
-            check.validate().map_err(|e| anyhow!("negative check [{}]: {}", i, e))?;
+            check
+                .validate()
+                .map_err(|e| anyhow!("negative check [{}]: {}", i, e))?;
         }
-        
+
         if self.boundary.is_empty() {
             return Err(anyhow!("at least one boundary check is required"));
         }
         for (i, check) in self.boundary.iter().enumerate() {
-            check.validate().map_err(|e| anyhow!("boundary check [{}]: {}", i, e))?;
+            check
+                .validate()
+                .map_err(|e| anyhow!("boundary check [{}]: {}", i, e))?;
         }
         Ok(())
     }
@@ -175,9 +181,13 @@ impl PlanItem {
             return Err(anyhow!("Item description cannot be empty"));
         }
         if self.touches.is_empty() {
-            return Err(anyhow!("Item must specify at least one path/module in 'touches'"));
+            return Err(anyhow!(
+                "Item must specify at least one path/module in 'touches'"
+            ));
         }
-        self.checks.validate().map_err(|e| anyhow!("Item '{}': {}", self.id, e))?;
+        self.checks
+            .validate()
+            .map_err(|e| anyhow!("Item '{}': {}", self.id, e))?;
 
         // If done, must have evidence and notes
         if self.state == PlanState::Done {
@@ -187,7 +197,12 @@ impl PlanItem {
                     self.id
                 ));
             }
-            if self.notes.as_ref().map(|n| n.trim().is_empty()).unwrap_or(true) {
+            if self
+                .notes
+                .as_ref()
+                .map(|n| n.trim().is_empty())
+                .unwrap_or(true)
+            {
                 return Err(anyhow!(
                     "Item '{}' is marked done but has no notes",
                     self.id
@@ -274,10 +289,26 @@ impl Plan {
     /// Get a summary of the plan status.
     pub fn status_summary(&self) -> String {
         let total = self.items.len();
-        let done = self.items.iter().filter(|i| i.state == PlanState::Done).count();
-        let doing = self.items.iter().filter(|i| i.state == PlanState::Doing).count();
-        let blocked = self.items.iter().filter(|i| i.state == PlanState::Blocked).count();
-        let todo = self.items.iter().filter(|i| i.state == PlanState::Todo).count();
+        let done = self
+            .items
+            .iter()
+            .filter(|i| i.state == PlanState::Done)
+            .count();
+        let doing = self
+            .items
+            .iter()
+            .filter(|i| i.state == PlanState::Doing)
+            .count();
+        let blocked = self
+            .items
+            .iter()
+            .filter(|i| i.state == PlanState::Blocked)
+            .count();
+        let todo = self
+            .items
+            .iter()
+            .filter(|i| i.state == PlanState::Todo)
+            .count();
 
         let approved_str = if let Some(rev) = self.approved_revision {
             format!(" (approved at rev {})", rev)
@@ -329,11 +360,17 @@ pub enum VerificationStatus {
 
 impl VerificationStatus {
     pub fn is_ok(&self) -> bool {
-        matches!(self, VerificationStatus::Verified | VerificationStatus::Skipped(_))
+        matches!(
+            self,
+            VerificationStatus::Verified | VerificationStatus::Skipped(_)
+        )
     }
 
     pub fn is_warning_or_error(&self) -> bool {
-        matches!(self, VerificationStatus::Warning(_) | VerificationStatus::Error(_))
+        matches!(
+            self,
+            VerificationStatus::Warning(_) | VerificationStatus::Error(_)
+        )
     }
 }
 
@@ -376,8 +413,7 @@ impl PlanVerification {
     /// Check if all verifications passed (no errors or warnings).
     pub fn all_passed(&self) -> bool {
         self.item_results.iter().all(|item| {
-            !item.missing_evidence
-                && item.evidence_results.iter().all(|e| e.status.is_ok())
+            !item.missing_evidence && item.evidence_results.iter().all(|e| e.status.is_ok())
         })
     }
 
@@ -404,19 +440,22 @@ impl PlanVerification {
 /// Parse an evidence string into an EvidenceType.
 pub fn parse_evidence(evidence: &str) -> EvidenceType {
     let evidence = evidence.trim();
-    
+
     // Check for test reference format: "path/to/file.rs::test_name"
     if let Some(idx) = evidence.find("::") {
         let file_path = evidence[..idx].to_string();
         let test_name = evidence[idx + 2..].to_string();
-        return EvidenceType::TestReference { file_path, test_name };
+        return EvidenceType::TestReference {
+            file_path,
+            test_name,
+        };
     }
-    
+
     // Check for code location format: "path/to/file.rs:42" or "path/to/file.rs:42-118"
     if let Some(idx) = evidence.rfind(':') {
         let file_path = evidence[..idx].to_string();
         let line_part = &evidence[idx + 1..];
-        
+
         // Try to parse line range (e.g., "42-118" or just "42")
         if let Some((start, end)) = parse_line_range(line_part) {
             return EvidenceType::CodeLocation {
@@ -426,7 +465,7 @@ pub fn parse_evidence(evidence: &str) -> EvidenceType {
             };
         }
     }
-    
+
     // Check if it looks like a file path (contains . or /)
     if evidence.contains('.') || evidence.contains('/') {
         return EvidenceType::CodeLocation {
@@ -435,7 +474,7 @@ pub fn parse_evidence(evidence: &str) -> EvidenceType {
             end_line: None,
         };
     }
-    
+
     // Unknown format
     EvidenceType::Unknown(evidence.to_string())
 }
@@ -456,7 +495,7 @@ fn parse_line_range(s: &str) -> Option<(u32, Option<u32>)> {
 }
 
 /// Verify a code location evidence (file exists, line numbers valid).
-/// 
+///
 /// # Arguments
 /// * `file_path` - Path to the file (relative to working_dir or absolute)
 /// * `start_line` - Optional start line number (1-indexed)
@@ -469,7 +508,7 @@ pub fn verify_code_location(
     working_dir: Option<&str>,
 ) -> VerificationStatus {
     use std::path::Path;
-    
+
     // Resolve the file path
     let resolved_path = if Path::new(file_path).is_absolute() {
         PathBuf::from(file_path)
@@ -479,41 +518,43 @@ pub fn verify_code_location(
             None => PathBuf::from(file_path),
         }
     };
-    
+
     // Check if file exists
     if !resolved_path.exists() {
         return VerificationStatus::Error(format!("File not found: {}", file_path));
     }
-    
+
     // If no line numbers specified, file existence is enough
     if start_line.is_none() {
         return VerificationStatus::Verified;
     }
-    
+
     // Read file and count lines
     let content = match std::fs::read_to_string(&resolved_path) {
         Ok(c) => c,
-        Err(e) => return VerificationStatus::Error(format!("Cannot read file {}: {}", file_path, e)),
+        Err(e) => {
+            return VerificationStatus::Error(format!("Cannot read file {}: {}", file_path, e))
+        }
     };
-    
+
     let line_count = content.lines().count() as u32;
     let check_line = end_line.unwrap_or_else(|| start_line.unwrap());
-    
+
     if check_line > line_count {
         return VerificationStatus::Warning(format!(
             "Line {} exceeds file length ({} lines) in {}",
             check_line, line_count, file_path
         ));
     }
-    
+
     VerificationStatus::Verified
 }
 
 /// Verify a test reference evidence (test function exists in file).
-/// 
+///
 /// This checks that the test file exists and contains a function with the given name.
 /// It does NOT run the test - just verifies it exists.
-/// 
+///
 /// # Arguments
 /// * `file_path` - Path to the test file (relative to working_dir or absolute)
 /// * `test_name` - Name of the test function to find
@@ -524,7 +565,7 @@ pub fn verify_test_reference(
     working_dir: Option<&str>,
 ) -> VerificationStatus {
     use std::path::Path;
-    
+
     // Resolve the file path
     let resolved_path = if Path::new(file_path).is_absolute() {
         PathBuf::from(file_path)
@@ -534,34 +575,36 @@ pub fn verify_test_reference(
             None => PathBuf::from(file_path),
         }
     };
-    
+
     // Check if file exists
     if !resolved_path.exists() {
         return VerificationStatus::Error(format!("Test file not found: {}", file_path));
     }
-    
+
     // Read file content
     let content = match std::fs::read_to_string(&resolved_path) {
         Ok(c) => c,
-        Err(e) => return VerificationStatus::Error(format!("Cannot read test file {}: {}", file_path, e)),
+        Err(e) => {
+            return VerificationStatus::Error(format!("Cannot read test file {}: {}", file_path, e))
+        }
     };
-    
+
     // Look for the test function
     // For Rust: look for `fn test_name` or `fn test_name(`
     // TODO: Add support for other languages (Python: def test_name, JS: test('name', etc.)
     let rust_pattern = format!("fn {}", test_name);
     let rust_pattern_with_paren = format!("fn {}(", test_name);
-    
+
     if content.contains(&rust_pattern) || content.contains(&rust_pattern_with_paren) {
         return VerificationStatus::Verified;
     }
-    
+
     // Check for #[test] attribute near the function name as a fallback
     // This handles cases where the function might be named differently
     if content.contains(test_name) && content.contains("#[test]") {
         return VerificationStatus::Verified;
     }
-    
+
     VerificationStatus::Warning(format!(
         "Test function '{}' not found in {}",
         test_name, file_path
@@ -585,10 +628,10 @@ pub fn read_plan(session_id: &str) -> Result<Option<Plan>> {
     }
 
     let content = std::fs::read_to_string(&path)?;
-    
+
     // Extract YAML from markdown code block
     let yaml_content = extract_yaml_from_markdown(&content)?;
-    
+
     let plan: Plan = serde_yaml::from_str(&yaml_content)?;
     Ok(Some(plan))
 }
@@ -603,7 +646,7 @@ pub fn write_plan(session_id: &str, plan: &Plan) -> Result<()> {
 
     // Format as markdown with YAML code block
     let content = format_plan_as_markdown(plan);
-    
+
     std::fs::write(&path, content)?;
     Ok(())
 }
@@ -628,8 +671,9 @@ fn extract_yaml_from_markdown(content: &str) -> Result<String> {
 
 /// Format a plan as markdown with embedded YAML.
 fn format_plan_as_markdown(plan: &Plan) -> String {
-    let yaml = serde_yaml::to_string(plan).unwrap_or_else(|_| "# Error serializing plan".to_string());
-    
+    let yaml =
+        serde_yaml::to_string(plan).unwrap_or_else(|_| "# Error serializing plan".to_string());
+
     let mut md = String::new();
     md.push_str(&format!("# Plan: {}\n\n", plan.plan_id));
     md.push_str(&format!("**Status**: {}\n\n", plan.status_summary()));
@@ -637,7 +681,7 @@ fn format_plan_as_markdown(plan: &Plan) -> String {
     md.push_str("```yaml\n");
     md.push_str(&yaml);
     md.push_str("```\n");
-    
+
     md
 }
 
@@ -648,19 +692,22 @@ fn format_plan_as_markdown(plan: &Plan) -> String {
 /// Verify a single piece of evidence.
 fn verify_single_evidence(evidence: &str, working_dir: Option<&str>) -> EvidenceVerification {
     let evidence_type = parse_evidence(evidence);
-    
+
     let status = match &evidence_type {
-        EvidenceType::CodeLocation { file_path, start_line, end_line } => {
-            verify_code_location(file_path, *start_line, *end_line, working_dir)
-        }
-        EvidenceType::TestReference { file_path, test_name } => {
-            verify_test_reference(file_path, test_name, working_dir)
-        }
+        EvidenceType::CodeLocation {
+            file_path,
+            start_line,
+            end_line,
+        } => verify_code_location(file_path, *start_line, *end_line, working_dir),
+        EvidenceType::TestReference {
+            file_path,
+            test_name,
+        } => verify_test_reference(file_path, test_name, working_dir),
         EvidenceType::Unknown(s) => {
             VerificationStatus::Skipped(format!("Unknown evidence format: {}", s))
         }
     };
-    
+
     EvidenceVerification {
         evidence: evidence.to_string(),
         evidence_type,
@@ -669,13 +716,13 @@ fn verify_single_evidence(evidence: &str, working_dir: Option<&str>) -> Evidence
 }
 
 /// Verify a completed plan. Called when all items are done/blocked.
-/// 
+///
 /// Returns a PlanVerification with results for each done item's evidence.
 /// Blocked items are skipped (counted but not verified).
 pub fn plan_verify(plan: &Plan, working_dir: Option<&str>) -> PlanVerification {
     let mut item_results = Vec::new();
     let mut skipped_count = 0;
-    
+
     for item in &plan.items {
         match item.state {
             PlanState::Blocked => {
@@ -690,7 +737,7 @@ pub fn plan_verify(plan: &Plan, working_dir: Option<&str>) -> PlanVerification {
                     .iter()
                     .map(|e| verify_single_evidence(e, working_dir))
                     .collect();
-                
+
                 item_results.push(ItemVerification {
                     item_id: item.id.clone(),
                     description: item.description.clone(),
@@ -702,7 +749,7 @@ pub fn plan_verify(plan: &Plan, working_dir: Option<&str>) -> PlanVerification {
             _ => {}
         }
     }
-    
+
     PlanVerification {
         plan_id: plan.plan_id.clone(),
         item_results,
@@ -710,28 +757,31 @@ pub fn plan_verify(plan: &Plan, working_dir: Option<&str>) -> PlanVerification {
     }
 }
 
-
 /// Format verification results as a string for display.
 /// Uses loud formatting for warnings and errors.
 /// If session_id is provided, also checks that envelope.yaml exists at the expected path.
-pub fn format_verification_results(verification: &PlanVerification, session_id: Option<&str>, _working_dir: Option<&Path>) -> String {
+pub fn format_verification_results(
+    verification: &PlanVerification,
+    session_id: Option<&str>,
+    _working_dir: Option<&Path>,
+) -> String {
     let mut output = String::new();
     let (warnings, errors) = verification.count_issues();
-    
+
     output.push_str("\n");
     output.push_str(&"═".repeat(60));
     output.push_str("\n");
     output.push_str("📋 PLAN VERIFICATION RESULTS\n");
     output.push_str(&"═".repeat(60));
     output.push_str("\n\n");
-    
+
     for item in &verification.item_results {
         output.push_str(&format!("[{}] {}\n", item.item_id, item.description));
-        
+
         if item.missing_evidence {
             output.push_str("  ⚠️  WARNING: No evidence provided for done item!\n");
         }
-        
+
         for ev in &item.evidence_results {
             let status_str = match &ev.status {
                 VerificationStatus::Verified => "✅".to_string(),
@@ -743,34 +793,47 @@ pub fn format_verification_results(verification: &PlanVerification, session_id: 
         }
         output.push_str("\n");
     }
-    
+
     if verification.skipped_count > 0 {
-        output.push_str(&format!("ℹ️  {} blocked item(s) skipped\n\n", verification.skipped_count));
+        output.push_str(&format!(
+            "ℹ️  {} blocked item(s) skipped\n\n",
+            verification.skipped_count
+        ));
     }
-    
+
     // Summary line
     if errors > 0 || warnings > 0 {
-        output.push_str(&format!("⚠️  VERIFICATION COMPLETE: {} error(s), {} warning(s)\n", errors, warnings));
+        output.push_str(&format!(
+            "⚠️  VERIFICATION COMPLETE: {} error(s), {} warning(s)\n",
+            errors, warnings
+        ));
     } else {
         output.push_str("✅ VERIFICATION COMPLETE: All evidence validated\n");
     }
-    
+
     // Print envelope location and run datalog verification if session_id provided
     if let Some(sid) = session_id {
         output.push_str("\n");
         output.push_str("📜 ARTIFACTS\n");
 
         let envelope_path = get_envelope_path(sid);
-        let envelope_status = if envelope_path.exists() { "✅" } else { "⚠️  (not found)" };
-        output.push_str(&format!("  {} Envelope: {}\n", envelope_status, envelope_path.display()));
+        let envelope_status = if envelope_path.exists() {
+            "✅"
+        } else {
+            "⚠️  (not found)"
+        };
+        output.push_str(&format!(
+            "  {} Envelope: {}\n",
+            envelope_status,
+            envelope_path.display()
+        ));
 
         output.push_str("\n");
-
     }
-    
+
     output.push_str(&"═".repeat(60));
     output.push_str("\n");
-    
+
     output
 }
 
@@ -796,26 +859,23 @@ pub async fn execute_plan_read<W: UiWriter>(
     match read_plan(session_id)? {
         Some(plan) => {
             let yaml = serde_yaml::to_string(&plan)?;
-            ctx.ui_writer.print_plan_compact(Some(&yaml), Some(&plan_path_str), false);
-            
+            ctx.ui_writer
+                .print_plan_compact(Some(&yaml), Some(&plan_path_str), false);
+
             // Build output with plan
-            let mut output = format!(
-                "📋 {}\n\n```yaml\n{}```",
-                plan.status_summary(),
-                yaml
-            );
-            
+            let mut output = format!("📋 {}\n\n```yaml\n{}```", plan.status_summary(), yaml);
+
             // Append envelope if present
             match read_envelope(session_id) {
                 Ok(Some(envelope)) => output.push_str(&format_envelope_markdown(&envelope)),
                 _ => output.push_str("\n_No envelope generated._\n"),
             }
-            
+
             Ok(output)
         }
         None => {
             ctx.ui_writer.print_plan_compact(None, None, false);
-            Ok(String::new())
+            Ok("📋 No plan exists for this session yet. Use plan_write to create one.".to_string())
         }
     }
 }
@@ -885,7 +945,10 @@ pub async fn execute_plan_write<W: UiWriter>(
     // Auto-approve in non-interactive (autonomous) mode
     if ctx.is_autonomous && !plan.is_approved() {
         plan.approve();
-        debug!("Auto-approved plan in autonomous mode at revision {}", plan.revision);
+        debug!(
+            "Auto-approved plan in autonomous mode at revision {}",
+            plan.revision
+        );
     }
 
     // Write the plan
@@ -897,7 +960,8 @@ pub async fn execute_plan_write<W: UiWriter>(
     let plan_path = get_plan_path(session_id);
     let plan_path_str = plan_path.to_string_lossy().to_string();
     let yaml = serde_yaml::to_string(&plan)?;
-    ctx.ui_writer.print_plan_compact(Some(&yaml), Some(&plan_path_str), true);
+    ctx.ui_writer
+        .print_plan_compact(Some(&yaml), Some(&plan_path_str), true);
 
     // Read and format envelope if it exists
     let envelope_section = match read_envelope(session_id) {
@@ -909,7 +973,11 @@ pub async fn execute_plan_write<W: UiWriter>(
     // Check if plan is now complete and trigger verification
     if plan.is_complete() && plan.is_approved() {
         let verification = plan_verify(&plan, ctx.working_dir);
-        let verification_output = format_verification_results(&verification, ctx.session_id, ctx.working_dir.map(std::path::Path::new));
+        let verification_output = format_verification_results(
+            &verification,
+            ctx.session_id,
+            ctx.working_dir.map(std::path::Path::new),
+        );
         return Ok(format!(
             "✅ Plan updated: {}\n{}\n{}",
             plan.status_summary(),
@@ -1091,9 +1159,7 @@ pub fn check_plan_approval_gate(
         files_list
     );
 
-    ApprovalGateResult::Blocked {
-        message,
-    }
+    ApprovalGateResult::Blocked { message }
 }
 
 #[cfg(test)]
@@ -1171,7 +1237,7 @@ mod tests {
     fn test_checks_validation_empty_negative_fails() {
         let checks = Checks {
             happy: make_test_check(),
-            negative: vec![],  // Empty - should fail
+            negative: vec![], // Empty - should fail
             boundary: vec![make_test_check()],
         };
         let err = checks.validate().unwrap_err();
@@ -1183,7 +1249,7 @@ mod tests {
         let checks = Checks {
             happy: make_test_check(),
             negative: vec![make_test_check()],
-            boundary: vec![],  // Empty - should fail
+            boundary: vec![], // Empty - should fail
         };
         let err = checks.validate().unwrap_err();
         assert!(err.to_string().contains("at least one boundary check"));
@@ -1220,7 +1286,7 @@ mod tests {
     #[test]
     fn test_plan_validation() {
         let mut plan = Plan::new("test-plan");
-        
+
         // Empty plan should fail
         assert!(plan.validate().is_err());
 
@@ -1305,7 +1371,11 @@ items: []
     fn test_parse_evidence_code_location_with_line_range() {
         let evidence = "src/foo.rs:42-118";
         match parse_evidence(evidence) {
-            EvidenceType::CodeLocation { file_path, start_line, end_line } => {
+            EvidenceType::CodeLocation {
+                file_path,
+                start_line,
+                end_line,
+            } => {
                 assert_eq!(file_path, "src/foo.rs");
                 assert_eq!(start_line, Some(42));
                 assert_eq!(end_line, Some(118));
@@ -1318,7 +1388,11 @@ items: []
     fn test_parse_evidence_code_location_single_line() {
         let evidence = "src/bar.rs:99";
         match parse_evidence(evidence) {
-            EvidenceType::CodeLocation { file_path, start_line, end_line } => {
+            EvidenceType::CodeLocation {
+                file_path,
+                start_line,
+                end_line,
+            } => {
                 assert_eq!(file_path, "src/bar.rs");
                 assert_eq!(start_line, Some(99));
                 assert_eq!(end_line, None);
@@ -1331,7 +1405,11 @@ items: []
     fn test_parse_evidence_code_location_file_only() {
         let evidence = "src/lib.rs";
         match parse_evidence(evidence) {
-            EvidenceType::CodeLocation { file_path, start_line, end_line } => {
+            EvidenceType::CodeLocation {
+                file_path,
+                start_line,
+                end_line,
+            } => {
                 assert_eq!(file_path, "src/lib.rs");
                 assert_eq!(start_line, None);
                 assert_eq!(end_line, None);
@@ -1344,7 +1422,10 @@ items: []
     fn test_parse_evidence_test_reference() {
         let evidence = "tests/integration.rs::test_happy_path";
         match parse_evidence(evidence) {
-            EvidenceType::TestReference { file_path, test_name } => {
+            EvidenceType::TestReference {
+                file_path,
+                test_name,
+            } => {
                 assert_eq!(file_path, "tests/integration.rs");
                 assert_eq!(test_name, "test_happy_path");
             }
@@ -1367,7 +1448,11 @@ items: []
     fn test_parse_evidence_whitespace_trimmed() {
         let evidence = "  src/foo.rs:42  ";
         match parse_evidence(evidence) {
-            EvidenceType::CodeLocation { file_path, start_line, .. } => {
+            EvidenceType::CodeLocation {
+                file_path,
+                start_line,
+                ..
+            } => {
                 assert_eq!(file_path, "src/foo.rs");
                 assert_eq!(start_line, Some(42));
             }
@@ -1442,7 +1527,11 @@ items: []
             .current_dir(temp_dir.path())
             .output()
             .unwrap();
-        let result = check_plan_approval_gate("nonexistent-session-xyz", Some(temp_dir.path().to_str().unwrap()), &HashSet::new());
+        let result = check_plan_approval_gate(
+            "nonexistent-session-xyz",
+            Some(temp_dir.path().to_str().unwrap()),
+            &HashSet::new(),
+        );
         assert!(matches!(result, ApprovalGateResult::Allowed));
     }
 
@@ -1457,10 +1546,14 @@ items: []
             .unwrap();
         // Create an untracked file to simulate changes
         std::fs::write(temp_dir.path().join("new_file.txt"), "test content").unwrap();
-        
-        let result = check_plan_approval_gate("nonexistent-session-xyz", Some(temp_dir.path().to_str().unwrap()), &HashSet::new());
+
+        let result = check_plan_approval_gate(
+            "nonexistent-session-xyz",
+            Some(temp_dir.path().to_str().unwrap()),
+            &HashSet::new(),
+        );
         assert!(matches!(result, ApprovalGateResult::Blocked { .. }));
-        
+
         // Verify the blocking message mentions creating a plan
         if let ApprovalGateResult::Blocked { message } = result {
             assert!(message.contains("plan_write"));
@@ -1552,7 +1645,10 @@ items: []
         if let ApprovalGateResult::Blocked { message } = result {
             // Should mention the new file but NOT the baseline file
             assert!(message.contains("new_file.txt"), "Should mention new file");
-            assert!(!message.contains("pre_existing.txt"), "Should NOT mention baseline file");
+            assert!(
+                !message.contains("pre_existing.txt"),
+                "Should NOT mention baseline file"
+            );
         }
 
         // Both files must still exist

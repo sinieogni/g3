@@ -66,7 +66,6 @@ use g3_config::Config;
 use g3_providers::{CacheControl, CompletionRequest, Message, MessageRole, ProviderRegistry};
 use prompts::{get_system_prompt_for_native, get_system_prompt_for_non_native};
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
 use std::time::{Duration, Instant};
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, error, warn};
@@ -151,8 +150,9 @@ pub struct Agent<W: UiWriter> {
     tool_call_count: usize,
     /// Tool calls made in the current turn (reset after each turn)
     tool_calls_this_turn: Vec<String>,
-    /// Tool call fingerprints already executed in the current turn.
-    executed_tool_fingerprints_this_turn: HashSet<String>,
+    /// Fingerprint of the most recently executed tool in the current turn.
+    /// Used for narrow, consecutive-only duplicate suppression.
+    last_executed_tool_fingerprint_this_turn: Option<String>,
     /// Turn-scoped diagnostic counters for duplicate suppression.
     dropped_duplicate_tool_calls_turn: u32,
     dropped_duplicate_text_chunks_turn: u32,
@@ -220,7 +220,7 @@ impl<W: UiWriter> Agent<W> {
             webdriver_process: std::sync::Arc::new(tokio::sync::RwLock::new(None)),
             tool_call_count: 0,
             tool_calls_this_turn: Vec::new(),
-            executed_tool_fingerprints_this_turn: HashSet::new(),
+            last_executed_tool_fingerprint_this_turn: None,
             dropped_duplicate_tool_calls_turn: 0,
             dropped_duplicate_text_chunks_turn: 0,
             dropped_duplicate_text_chars_turn: 0,
@@ -1002,7 +1002,7 @@ impl<W: UiWriter> Agent<W> {
         // This prevents the filter from staying in suppression mode between user interactions
         self.ui_writer.reset_json_filter();
         // Reset turn-scoped duplicate suppression state/counters.
-        self.executed_tool_fingerprints_this_turn.clear();
+        self.last_executed_tool_fingerprint_this_turn = None;
         self.dropped_duplicate_tool_calls_turn = 0;
         self.dropped_duplicate_text_chunks_turn = 0;
         self.dropped_duplicate_text_chars_turn = 0;
@@ -1788,6 +1788,9 @@ impl<W: UiWriter> Agent<W> {
             self.dropped_duplicate_text_chunks_turn,
             self.dropped_duplicate_text_chars_turn
         );
+        for msg in &mut self.context_window.conversation_history {
+            msg.reasoning_content = None;
+        }
         self.ui_writer.finish_streaming_markdown();
         self.save_context_window("completed");
 
@@ -2114,6 +2117,7 @@ Skip if nothing new. Be brief."#;
                                 cache_control: None,
                                 tool_calls: Vec::new(),
                                 tool_result_id: None,
+                                reasoning_content: None,
                             });
                         }
 
@@ -2143,6 +2147,7 @@ Skip if nothing new. Be brief."#;
                 cache_control: None,
                 tool_calls: Vec::new(),
                 tool_result_id: None,
+                reasoning_content: None,
             });
         }
 
@@ -2493,20 +2498,20 @@ Skip if nothing new. Be brief."#;
                                 );
                                 continue;
                             }
-                            if !streaming::is_turn_dedup_exempt_tool(&tool_call.tool) {
-                                let turn_fingerprint =
-                                    streaming::tool_fingerprint(&tool_call.tool, &tool_call.args);
-                                if !self
-                                    .executed_tool_fingerprints_this_turn
-                                    .insert(turn_fingerprint.clone())
-                                {
-                                    self.dropped_duplicate_tool_calls_turn += 1;
-                                    debug!(
-                                        "Skipping duplicate tool call (DUP IN TURN): {} with fingerprint {}",
-                                        tool_call.tool, turn_fingerprint
-                                    );
-                                    continue;
-                                }
+                            let turn_fingerprint =
+                                streaming::tool_fingerprint(&tool_call.tool, &tool_call.args);
+                            if !streaming::is_turn_dedup_exempt_tool(&tool_call.tool)
+                                && streaming::is_consecutive_turn_duplicate(
+                                    self.last_executed_tool_fingerprint_this_turn.as_deref(),
+                                    &turn_fingerprint,
+                                )
+                            {
+                                self.dropped_duplicate_tool_calls_turn += 1;
+                                debug!(
+                                    "Skipping duplicate tool call (DUP IN TURN): {} with fingerprint {}",
+                                    tool_call.tool, turn_fingerprint
+                                );
+                                continue;
                             }
 
                             // Flag for post-turn compaction if at 90% capacity
@@ -2699,6 +2704,9 @@ Skip if nothing new. Be brief."#;
                                     name: tool_call.tool.clone(),
                                     input: tool_call.args.clone(),
                                 });
+                                if !iter.current_reasoning.trim().is_empty() {
+                                    msg.reasoning_content = Some(iter.current_reasoning.clone());
+                                }
                                 msg
                             };
                             let mut result_message = {
@@ -2793,6 +2801,7 @@ Skip if nothing new. Be brief."#;
                             iter.tool_executed = true;
                             iter.last_executed_tool = Some(tool_call.clone());
                             state.any_tool_executed = true; // Track across all iterations
+                            self.last_executed_tool_fingerprint_this_turn = Some(turn_fingerprint);
 
                             // Reset the JSON tool call filter state after each tool execution
                             // This ensures the filter doesn't stay in suppression mode for subsequent streaming content
@@ -2814,6 +2823,7 @@ Skip if nothing new. Be brief."#;
                             // Clear current_response for next iteration to prevent buffered text
                             // from being incorrectly displayed after tool execution
                             iter.current_response.clear();
+                            iter.current_reasoning.clear();
                             // Reset for next iteration (value read in next loop pass)
                             state.response_started = false;
 
@@ -2825,6 +2835,9 @@ Skip if nothing new. Be brief."#;
 
                         // If no tool calls were completed, continue streaming normally
                         if !iter.tool_executed {
+                            if let Some(reasoning) = &chunk.reasoning_content {
+                                iter.current_reasoning.push_str(reasoning);
+                            }
                             let clean_content = streaming::clean_llm_tokens(&chunk.content);
 
                             if !clean_content.is_empty() {

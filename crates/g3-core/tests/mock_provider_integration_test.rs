@@ -6,39 +6,40 @@
 use g3_core::ui_writer::NullUiWriter;
 use g3_core::Agent;
 use g3_providers::mock::{MockChunk, MockProvider, MockResponse};
-use g3_providers::{Message, MessageRole, ProviderRegistry};
+use g3_providers::{Message, MessageRole, ProviderRegistry, ToolCall, Usage};
 use tempfile::TempDir;
 
 /// Helper to create an agent with a mock provider
 async fn create_agent_with_mock(provider: MockProvider) -> (Agent<NullUiWriter>, TempDir) {
     let temp_dir = TempDir::new().unwrap();
-    
+
     // Create a provider registry with the mock provider
     let mut registry = ProviderRegistry::new();
     registry.register(provider);
-    
+
     // Create a minimal config
     let config = g3_config::Config::default();
-    
-    let agent = Agent::new_for_test(
-        config,
-        NullUiWriter,
-        registry,
-    ).await.expect("Failed to create agent");
+
+    let agent = Agent::new_for_test(config, NullUiWriter, registry)
+        .await
+        .expect("Failed to create agent");
 
     (agent, temp_dir)
 }
 
 /// Helper to count messages by role
 fn count_by_role(history: &[Message], role: MessageRole) -> usize {
-    history.iter().filter(|m| std::mem::discriminant(&m.role) == std::mem::discriminant(&role)).count()
+    history
+        .iter()
+        .filter(|m| std::mem::discriminant(&m.role) == std::mem::discriminant(&role))
+        .count()
 }
 
 /// Helper to check for consecutive user messages
 fn has_consecutive_user_messages(history: &[Message]) -> Option<(usize, usize)> {
     for i in 0..history.len().saturating_sub(1) {
-        if matches!(history[i].role, MessageRole::User) 
-            && matches!(history[i + 1].role, MessageRole::User) 
+        if matches!(history[i].role, MessageRole::User)
+            && matches!(history[i + 1].role, MessageRole::User)
         {
             return Some((i, i + 1));
         }
@@ -54,8 +55,8 @@ fn has_consecutive_user_messages(history: &[Message]) -> Option<(usize, usize)> 
 /// - Assistant message should be saved to context window
 #[tokio::test]
 async fn test_text_only_response_saves_to_context() {
-    let provider = MockProvider::new()
-        .with_response(MockResponse::text("Hello! I'm here to help."));
+    let provider =
+        MockProvider::new().with_response(MockResponse::text("Hello! I'm here to help."));
 
     let (mut agent, _temp_dir) = create_agent_with_mock(provider).await;
 
@@ -97,36 +98,58 @@ async fn test_multi_turn_text_only_maintains_alternation() {
     let (mut agent, _temp_dir) = create_agent_with_mock(provider).await;
 
     // Execute three tasks
-    agent.execute_task("First question", None, false).await.unwrap();
-    agent.execute_task("Second question", None, false).await.unwrap();
-    agent.execute_task("Third question", None, false).await.unwrap();
+    agent
+        .execute_task("First question", None, false)
+        .await
+        .unwrap();
+    agent
+        .execute_task("Second question", None, false)
+        .await
+        .unwrap();
+    agent
+        .execute_task("Third question", None, false)
+        .await
+        .unwrap();
 
     // Verify no consecutive user messages
     let history = &agent.get_context_window().conversation_history;
-    
+
     if let Some((i, j)) = has_consecutive_user_messages(history) {
         // Print debug info
         eprintln!("\n=== BUG: Consecutive user messages ===");
         for (idx, msg) in history.iter().enumerate() {
             let marker = if idx == i || idx == j { ">>>" } else { "   " };
-            eprintln!("{} {}: {:?} - {}...", 
-                marker, idx, msg.role, 
+            eprintln!(
+                "{} {}: {:?} - {}...",
+                marker,
+                idx,
+                msg.role,
                 msg.content.chars().take(50).collect::<String>()
             );
         }
-        panic!("Found consecutive user messages at positions {} and {}", i, j);
+        panic!(
+            "Found consecutive user messages at positions {} and {}",
+            i, j
+        );
     }
 }
 
 /// Test: Streaming response with multiple chunks saves correctly
 #[tokio::test]
 async fn test_streaming_chunks_save_complete_response() {
-    let provider = MockProvider::new()
-        .with_response(MockResponse::streaming(vec!["Hello ", "world ", "from ", "streaming!"]));
+    let provider = MockProvider::new().with_response(MockResponse::streaming(vec![
+        "Hello ",
+        "world ",
+        "from ",
+        "streaming!",
+    ]));
 
     let (mut agent, _temp_dir) = create_agent_with_mock(provider).await;
 
-    agent.execute_task("Test streaming", None, false).await.unwrap();
+    agent
+        .execute_task("Test streaming", None, false)
+        .await
+        .unwrap();
 
     // Find the assistant message
     let history = &agent.get_context_window().conversation_history;
@@ -135,11 +158,10 @@ async fn test_streaming_chunks_save_complete_response() {
         .rev()
         .find(|m| matches!(m.role, MessageRole::Assistant))
         .expect("Should have an assistant message");
-    
+
     // The complete streamed content should be saved
     assert!(
-        assistant_msg.content.contains("Hello")
-            && assistant_msg.content.contains("streaming"),
+        assistant_msg.content.contains("Hello") && assistant_msg.content.contains("streaming"),
         "Should contain full streamed content: {}",
         assistant_msg.content
     );
@@ -148,12 +170,16 @@ async fn test_streaming_chunks_save_complete_response() {
 /// Test: Truncated response (max_tokens) still saves
 #[tokio::test]
 async fn test_truncated_response_saves() {
-    let provider = MockProvider::new()
-        .with_response(MockResponse::truncated("This response was cut off mid-sent"));
+    let provider = MockProvider::new().with_response(MockResponse::truncated(
+        "This response was cut off mid-sent",
+    ));
 
     let (mut agent, _temp_dir) = create_agent_with_mock(provider).await;
 
-    agent.execute_task("Generate a long response", None, false).await.unwrap();
+    agent
+        .execute_task("Generate a long response", None, false)
+        .await
+        .unwrap();
 
     // Find the assistant message
     let history = &agent.get_context_window().conversation_history;
@@ -162,7 +188,7 @@ async fn test_truncated_response_saves() {
         .rev()
         .find(|m| matches!(m.role, MessageRole::Assistant))
         .expect("Should have an assistant message");
-    
+
     assert!(
         assistant_msg.content.contains("cut off"),
         "Should save truncated content: {}",
@@ -171,7 +197,7 @@ async fn test_truncated_response_saves() {
 }
 
 /// Test: The exact butler bug scenario
-/// 
+///
 /// Scenario:
 /// 1. User sends message
 /// 2. LLM responds with text (no tools) - this was NOT being saved
@@ -180,7 +206,9 @@ async fn test_truncated_response_saves() {
 #[tokio::test]
 async fn test_butler_bug_scenario() {
     let provider = MockProvider::new().with_responses(vec![
-        MockResponse::text("Phew! 😅 Glad it's back. Sorry about that - direct SQLite manipulation was too risky."),
+        MockResponse::text(
+            "Phew! 😅 Glad it's back. Sorry about that - direct SQLite manipulation was too risky.",
+        ),
         MockResponse::text("Yes, tasks with subtasks is a much safer approach!"),
     ]);
 
@@ -193,22 +221,24 @@ async fn test_butler_bug_scenario() {
         false
     ).await.unwrap();
 
-    agent.execute_task(
-        "yep that's good enough for now",
-        None,
-        false
-    ).await.unwrap();
+    agent
+        .execute_task("yep that's good enough for now", None, false)
+        .await
+        .unwrap();
 
     // Verify: no consecutive user messages
     let history = &agent.get_context_window().conversation_history;
-    
+
     if let Some((i, j)) = has_consecutive_user_messages(history) {
         // Print debug info
         eprintln!("\n=== BUG DETECTED: Consecutive user messages ===");
         for (idx, msg) in history.iter().enumerate() {
             let marker = if idx == i || idx == j { ">>>" } else { "   " };
-            eprintln!("{} {}: {:?} - {}...", 
-                marker, idx, msg.role, 
+            eprintln!(
+                "{} {}: {:?} - {}...",
+                marker,
+                idx,
+                msg.role,
                 msg.content.chars().take(50).collect::<String>()
             );
         }
@@ -217,7 +247,7 @@ async fn test_butler_bug_scenario() {
             i, j
         );
     }
-    
+
     // Also verify we have the expected assistant responses
     let assistant_count = count_by_role(history, MessageRole::Assistant);
     assert!(
@@ -236,9 +266,9 @@ async fn test_butler_bug_scenario() {
 async fn test_parser_directly_with_inline_json_chunks() {
     use g3_core::streaming_parser::StreamingToolParser;
     use g3_providers::CompletionChunk;
-    
+
     let mut parser = StreamingToolParser::new();
-    
+
     // Simulate the exact chunks from the mock provider
     let chunk1 = CompletionChunk {
         content: "To run a command, you can use the format ".to_string(),
@@ -248,7 +278,7 @@ async fn test_parser_directly_with_inline_json_chunks() {
         tool_call_streaming: None,
         usage: None,
     };
-    
+
     let chunk2 = CompletionChunk {
         content: r#"{"tool": "shell", "args": {"command": "ls"}}"#.to_string(),
         tool_calls: None,
@@ -257,16 +287,25 @@ async fn test_parser_directly_with_inline_json_chunks() {
         tool_call_streaming: None,
         usage: None,
     };
-    
+
     let tools1 = parser.process_chunk(&chunk1);
     let tools2 = parser.process_chunk(&chunk2);
-    
+
     assert!(tools1.is_empty(), "Chunk 1 should not produce tools");
-    assert!(tools2.is_empty(), "Chunk 2 should NOT produce tools - JSON is inline, not on its own line");
-    
+    assert!(
+        tools2.is_empty(),
+        "Chunk 2 should NOT produce tools - JSON is inline, not on its own line"
+    );
+
     // Also check has_unexecuted_tool_call and has_incomplete_tool_call
-    assert!(!parser.has_unexecuted_tool_call(), "Should NOT have unexecuted tool call - JSON is inline");
-    assert!(!parser.has_incomplete_tool_call(), "Should NOT have incomplete tool call");
+    assert!(
+        !parser.has_unexecuted_tool_call(),
+        "Should NOT have unexecuted tool call - JSON is inline"
+    );
+    assert!(
+        !parser.has_incomplete_tool_call(),
+        "Should NOT have incomplete tool call"
+    );
 }
 
 // These tests verify that inline JSON patterns in prose don't trigger
@@ -274,7 +313,7 @@ async fn test_parser_directly_with_inline_json_chunks() {
 // control mid-task.
 
 /// Test: Inline JSON in prose should NOT trigger tool call detection
-/// 
+///
 /// Bug: When the LLM explained tool call format in prose like:
 ///   "You can use {"tool": "shell", ...} to run commands"
 /// The parser would incorrectly detect this as a tool call.
@@ -290,11 +329,15 @@ async fn test_inline_json_in_prose_not_detected_as_tool() {
             "Let me know if you need help!",
         ]))
         // Add a default response in case auto-continue is triggered (which would be a bug)
-        .with_default_response(MockResponse::text("[BUG: Auto-continue was triggered - inline JSON was detected as tool call]"));
+        .with_default_response(MockResponse::text(
+            "[BUG: Auto-continue was triggered - inline JSON was detected as tool call]",
+        ));
 
     let (mut agent, _temp_dir) = create_agent_with_mock(provider).await;
 
-    let result = agent.execute_task("How do I run commands?", None, false).await;
+    let result = agent
+        .execute_task("How do I run commands?", None, false)
+        .await;
     assert!(result.is_ok(), "Task should succeed: {:?}", result.err());
 
     // The response should be saved as text, not executed as a tool
@@ -304,7 +347,7 @@ async fn test_inline_json_in_prose_not_detected_as_tool() {
         .rev()
         .find(|m| matches!(m.role, MessageRole::Assistant))
         .expect("Should have an assistant message");
-    
+
     // The inline JSON should be preserved in the response
     assert!(
         assistant_msg.content.contains("tool") && assistant_msg.content.contains("shell"),
@@ -332,11 +375,11 @@ async fn test_json_on_own_line_detected_as_tool() {
     // Note: This will fail because we don't have a real shell, but that's OK
     // We just want to verify the tool call was detected
     let _result = agent.execute_task("Run echo hello", None, false).await;
-    
+
     // The result might be an error (tool execution fails in test env)
     // but we can check if a tool was attempted by looking at context
     let history = &agent.get_context_window().conversation_history;
-    
+
     // Should have user message at minimum
     assert!(
         history.iter().any(|m| matches!(m.role, MessageRole::User)),
@@ -350,19 +393,22 @@ async fn test_json_on_own_line_detected_as_tool() {
 /// using byte indices instead of character indices.
 #[tokio::test]
 async fn test_utf8_response_handling() {
-    let provider = MockProvider::new()
-        .with_response(MockResponse::text(
-            "Here's the result! 🎉\n\n\
+    let provider = MockProvider::new().with_response(MockResponse::text(
+        "Here's the result! 🎉\n\n\
             • First item with bullet\n\
             • Second item 中文字符\n\
             • Third item émojis: 🚀🔥💯\n\n\
-            Done! ✅"
-        ));
+            Done! ✅",
+    ));
 
     let (mut agent, _temp_dir) = create_agent_with_mock(provider).await;
 
     let result = agent.execute_task("Show me a list", None, false).await;
-    assert!(result.is_ok(), "Task should succeed with UTF-8 content: {:?}", result.err());
+    assert!(
+        result.is_ok(),
+        "Task should succeed with UTF-8 content: {:?}",
+        result.err()
+    );
 
     let history = &agent.get_context_window().conversation_history;
     let assistant_msg = history
@@ -370,26 +416,34 @@ async fn test_utf8_response_handling() {
         .rev()
         .find(|m| matches!(m.role, MessageRole::Assistant))
         .expect("Should have an assistant message");
-    
+
     // Verify the UTF-8 content is preserved
     assert!(assistant_msg.content.contains("🎉"), "Should contain emoji");
-    assert!(assistant_msg.content.contains("中文"), "Should contain CJK characters");
-    assert!(assistant_msg.content.contains("•"), "Should contain bullet points");
+    assert!(
+        assistant_msg.content.contains("中文"),
+        "Should contain CJK characters"
+    );
+    assert!(
+        assistant_msg.content.contains("•"),
+        "Should contain bullet points"
+    );
 }
 
 /// Test: Very long response with UTF-8 doesn't panic on truncation
 #[tokio::test]
 async fn test_long_utf8_response_no_panic() {
     // Create a response with lots of multi-byte characters
-    let long_content = "🔥".repeat(1000) + &"Test content with emoji 🎉 and more 中文字符 here. ".repeat(100);
-    
-    let provider = MockProvider::new()
-        .with_response(MockResponse::text(&long_content));
+    let long_content =
+        "🔥".repeat(1000) + &"Test content with emoji 🎉 and more 中文字符 here. ".repeat(100);
+
+    let provider = MockProvider::new().with_response(MockResponse::text(&long_content));
 
     let (mut agent, _temp_dir) = create_agent_with_mock(provider).await;
 
     // This should not panic even with lots of multi-byte characters
-    let result = agent.execute_task("Generate long content", None, false).await;
+    let result = agent
+        .execute_task("Generate long content", None, false)
+        .await;
     assert!(result.is_ok(), "Task should succeed: {:?}", result.err());
 }
 
@@ -399,17 +453,20 @@ async fn test_long_utf8_response_no_panic() {
 /// and again after task completion.
 #[tokio::test]
 async fn test_response_not_duplicated() {
-    let provider = MockProvider::new()
-        .with_response(MockResponse::text("This is a unique response that should appear once."));
+    let provider = MockProvider::new().with_response(MockResponse::text(
+        "This is a unique response that should appear once.",
+    ));
 
     let (mut agent, _temp_dir) = create_agent_with_mock(provider).await;
 
-    let result = agent.execute_task("Say something unique", None, false).await;
+    let result = agent
+        .execute_task("Say something unique", None, false)
+        .await;
     assert!(result.is_ok(), "Task should succeed: {:?}", result.err());
 
     // Check the TaskResult - it should have the response
     let _task_result = result.unwrap();
-    
+
     // The response field might be empty (content was streamed) or contain the response
     // Either way, the context should have exactly one assistant message with this content
     let history = &agent.get_context_window().conversation_history;
@@ -418,9 +475,10 @@ async fn test_response_not_duplicated() {
         .filter(|m| matches!(m.role, MessageRole::Assistant))
         .filter(|m| m.content.contains("unique response"))
         .collect();
-    
+
     assert_eq!(
-        assistant_messages.len(), 1,
+        assistant_messages.len(),
+        1,
         "Should have exactly one assistant message with the response, got {}",
         assistant_messages.len()
     );
@@ -429,13 +487,9 @@ async fn test_response_not_duplicated() {
 /// Test: Multiple chunks streamed correctly without duplication
 #[tokio::test]
 async fn test_streaming_no_chunk_duplication() {
-    let provider = MockProvider::new()
-        .with_response(MockResponse::streaming(vec![
-            "Part 1. ",
-            "Part 2. ",
-            "Part 3. ",
-            "Part 4.",
-        ]));
+    let provider = MockProvider::new().with_response(MockResponse::streaming(vec![
+        "Part 1. ", "Part 2. ", "Part 3. ", "Part 4.",
+    ]));
 
     let (mut agent, _temp_dir) = create_agent_with_mock(provider).await;
 
@@ -448,16 +502,18 @@ async fn test_streaming_no_chunk_duplication() {
         .rev()
         .find(|m| matches!(m.role, MessageRole::Assistant))
         .expect("Should have an assistant message");
-    
+
     // Each part should appear exactly once
     let content = &assistant_msg.content;
     assert_eq!(
-        content.matches("Part 1").count(), 1,
+        content.matches("Part 1").count(),
+        1,
         "Part 1 should appear exactly once in: {}",
         content
     );
     assert_eq!(
-        content.matches("Part 2").count(), 1,
+        content.matches("Part 2").count(),
+        1,
         "Part 2 should appear exactly once in: {}",
         content
     );
@@ -488,11 +544,14 @@ async fn test_text_before_tool_call_preserved() {
 
     // Find the assistant message that contains the pre-tool text
     let history = &agent.get_context_window().conversation_history;
-    let has_pre_tool_text = history
-        .iter()
-        .any(|m| matches!(m.role, MessageRole::Assistant) && m.content.contains("check that for you"));
-    
-    assert!(has_pre_tool_text, "Pre-tool text should be preserved in context");
+    let has_pre_tool_text = history.iter().any(|m| {
+        matches!(m.role, MessageRole::Assistant) && m.content.contains("check that for you")
+    });
+
+    assert!(
+        has_pre_tool_text,
+        "Pre-tool text should be preserved in context"
+    );
 }
 
 /// Test: Native tool calls are executed correctly
@@ -513,10 +572,12 @@ async fn test_native_tool_call_execution() {
 
     // Check that tool result is in context
     let history = &agent.get_context_window().conversation_history;
-    let has_tool_result = history
-        .iter()
-        .any(|m| matches!(m.role, MessageRole::User) && m.content.contains("Tool result:") && m.content.contains("test_output"));
-    
+    let has_tool_result = history.iter().any(|m| {
+        matches!(m.role, MessageRole::User)
+            && m.content.contains("Tool result:")
+            && m.content.contains("test_output")
+    });
+
     assert!(has_tool_result, "Tool result should be in context");
 }
 
@@ -543,10 +604,18 @@ async fn test_duplicate_tool_calls_skipped() {
     let history = &agent.get_context_window().conversation_history;
     let tool_result_count = history
         .iter()
-        .filter(|m| matches!(m.role, MessageRole::User) && m.content.contains("Tool result:") && m.content.contains("duplicate_test"))
+        .filter(|m| {
+            matches!(m.role, MessageRole::User)
+                && m.content.contains("Tool result:")
+                && m.content.contains("duplicate_test")
+        })
         .count();
-    
-    assert_eq!(tool_result_count, 1, "Duplicate tool call should be skipped, got {} results", tool_result_count);
+
+    assert_eq!(
+        tool_result_count, 1,
+        "Duplicate tool call should be skipped, got {} results",
+        tool_result_count
+    );
 }
 
 /// Test: JSON fallback tool calling works when provider doesn't support native
@@ -572,11 +641,16 @@ async fn test_json_fallback_tool_calling() {
 
     // Check that tool result is in context (proves JSON was parsed and executed)
     let history = &agent.get_context_window().conversation_history;
-    let has_tool_result = history
-        .iter()
-        .any(|m| matches!(m.role, MessageRole::User) && m.content.contains("Tool result:") && m.content.contains("json_fallback_test"));
-    
-    assert!(has_tool_result, "JSON fallback tool should have been executed");
+    let has_tool_result = history.iter().any(|m| {
+        matches!(m.role, MessageRole::User)
+            && m.content.contains("Tool result:")
+            && m.content.contains("json_fallback_test")
+    });
+
+    assert!(
+        has_tool_result,
+        "JSON fallback tool should have been executed"
+    );
 }
 
 /// Test: Text after tool execution is preserved
@@ -592,7 +666,9 @@ async fn test_text_after_tool_execution_preserved() {
             serde_json::json!({"command": "echo hello"}),
         ))
         // The follow-up response after tool execution
-        .with_response(MockResponse::text("The command ran successfully and output 'hello'."));
+        .with_response(MockResponse::text(
+            "The command ran successfully and output 'hello'.",
+        ));
 
     let (mut agent, _temp_dir) = create_agent_with_mock(provider).await;
 
@@ -601,11 +677,14 @@ async fn test_text_after_tool_execution_preserved() {
 
     // Check that the follow-up text is in context
     let history = &agent.get_context_window().conversation_history;
-    let has_followup = history
-        .iter()
-        .any(|m| matches!(m.role, MessageRole::Assistant) && m.content.contains("ran successfully"));
-    
-    assert!(has_followup, "Follow-up text after tool execution should be preserved");
+    let has_followup = history.iter().any(|m| {
+        matches!(m.role, MessageRole::Assistant) && m.content.contains("ran successfully")
+    });
+
+    assert!(
+        has_followup,
+        "Follow-up text after tool execution should be preserved"
+    );
 }
 
 /// Test: Multiple different tool calls in sequence
@@ -614,7 +693,7 @@ async fn test_text_after_tool_execution_preserved() {
 #[tokio::test]
 async fn test_multiple_tool_calls_executed() {
     // First response: tool call 1
-    // Second response: tool call 2  
+    // Second response: tool call 2
     // Third response: final text
     let provider = MockProvider::new()
         .with_native_tool_calling(true)
@@ -641,7 +720,7 @@ async fn test_multiple_tool_calls_executed() {
     let second_result = history
         .iter()
         .any(|m| matches!(m.role, MessageRole::User) && m.content.contains("second_tool"));
-    
+
     assert!(first_result, "First tool result should be in context");
     assert!(second_result, "Second tool result should be in context");
 }
@@ -687,13 +766,9 @@ async fn test_multiple_tools_in_single_response_all_executed() {
 
     // Both tool results should be in context
     let history = &agent.get_context_window().conversation_history;
-    let first_result = history
-        .iter()
-        .any(|m| m.content.contains("first_cmd"));
-    let second_result = history
-        .iter()
-        .any(|m| m.content.contains("second_cmd"));
-    
+    let first_result = history.iter().any(|m| m.content.contains("first_cmd"));
+    let second_result = history.iter().any(|m| m.content.contains("second_cmd"));
+
     // Note: Due to duplicate detection, identical tool names with different args
     // might be treated as duplicates. Let's check at least one executed.
     assert!(
@@ -709,8 +784,7 @@ async fn test_multiple_tools_in_single_response_all_executed() {
 /// causing the 80% threshold to trigger prematurely.
 #[tokio::test]
 async fn test_token_counting_no_double_count() {
-    let provider = MockProvider::new()
-        .with_response(MockResponse::text("A short response."));
+    let provider = MockProvider::new().with_response(MockResponse::text("A short response."));
 
     let (mut agent, _temp_dir) = create_agent_with_mock(provider).await;
 
@@ -719,7 +793,10 @@ async fn test_token_counting_no_double_count() {
     let initial_percentage = agent.get_context_window().percentage_used();
 
     // Execute a task
-    agent.execute_task("Say something short", None, false).await.unwrap();
+    agent
+        .execute_task("Say something short", None, false)
+        .await
+        .unwrap();
 
     // Get final token count
     let final_used = agent.get_context_window().used_tokens;
@@ -735,7 +812,7 @@ async fn test_token_counting_no_double_count() {
         initial_percentage,
         final_percentage
     );
-    
+
     // Percentage should also be reasonable (not jumping to 80%+)
     assert!(
         final_percentage < 50.0,
@@ -761,7 +838,7 @@ async fn test_token_counting_no_double_count() {
 async fn test_llm_repeats_text_before_each_tool_call() {
     // Simulate LLM that outputs the same preamble before each tool call
     let preamble = "Sure! Let me run some commands for you.\n\nHere's what I'll do:";
-    
+
     let provider = MockProvider::new()
         // First response: preamble + tool call 1
         .with_response(MockResponse::custom(
@@ -783,7 +860,7 @@ async fn test_llm_repeats_text_before_each_tool_call() {
         // Second response: SAME preamble + tool call 2
         .with_response(MockResponse::custom(
             vec![
-                MockChunk::content(preamble),  // Same text repeated!
+                MockChunk::content(preamble), // Same text repeated!
                 MockChunk::content("\n\n"),
                 MockChunk::content(r#"{"tool": "shell", "args": {"command": "echo second"}}"#),
                 MockChunk::content("\n"),
@@ -807,13 +884,16 @@ async fn test_llm_repeats_text_before_each_tool_call() {
 
     // Check context window for the duplicate text pattern
     let history = &agent.get_context_window().conversation_history;
-    
+
     // Count how many assistant messages contain the preamble
     let preamble_count = history
         .iter()
-        .filter(|m| matches!(m.role, MessageRole::Assistant) && m.content.contains("Sure! Let me run some commands"))
+        .filter(|m| {
+            matches!(m.role, MessageRole::Assistant)
+                && m.content.contains("Sure! Let me run some commands")
+        })
         .count();
-    
+
     // Currently this will be 2 (the bug) - both messages are stored
     // After fix, this should still be 2 in storage (correct) but display should dedupe
     assert_eq!(
@@ -835,20 +915,20 @@ async fn test_llm_repeats_text_before_each_tool_call() {
 /// 3. The file change should be reverted and a blocking message returned
 #[tokio::test]
 async fn test_plan_approval_gate_blocks_unapproved_changes() {
-    use g3_core::tools::plan::{write_plan, Plan, PlanItem, Checks, Check, PlanState};
+    use g3_core::tools::plan::{write_plan, Check, Checks, Plan, PlanItem, PlanState};
     use std::fs;
-    
+
     // Create a temp directory that IS a git repo
     let temp_dir = TempDir::new().unwrap();
     let temp_path = temp_dir.path();
-    
+
     // Initialize git repo
     std::process::Command::new("git")
         .args(["init"])
         .current_dir(temp_path)
         .output()
         .expect("Failed to init git repo");
-    
+
     // Configure git user for the repo (needed for commits)
     std::process::Command::new("git")
         .args(["config", "user.email", "test@test.com"])
@@ -860,7 +940,7 @@ async fn test_plan_approval_gate_blocks_unapproved_changes() {
         .current_dir(temp_path)
         .output()
         .expect("Failed to configure git name");
-    
+
     // Create an initial commit so we have a clean state
     let readme_path = temp_path.join("README.md");
     fs::write(&readme_path, "# Test").unwrap();
@@ -874,10 +954,10 @@ async fn test_plan_approval_gate_blocks_unapproved_changes() {
         .current_dir(temp_path)
         .output()
         .expect("Failed to git commit");
-    
+
     // Use absolute path so the file is written to the temp git repo
     let new_file_path = temp_path.join("new_file.txt");
-    
+
     // Create a mock provider that will try to write a file
     let provider = MockProvider::new()
         .with_native_tool_calling(true)
@@ -894,21 +974,21 @@ async fn test_plan_approval_gate_blocks_unapproved_changes() {
     let mut registry = ProviderRegistry::new();
     registry.register(provider);
     let config = g3_config::Config::default();
-    
+
     let mut agent = Agent::new_for_test(config, NullUiWriter, registry)
         .await
         .expect("Failed to create agent");
-    
+
     // Set a session ID so the plan can be found
     let session_id = "test-approval-gate-session";
     agent.set_session_id(session_id.to_string());
-    
+
     // Set the working directory to the temp git repo
     agent.set_working_dir(temp_path.to_string_lossy().to_string());
-    
+
     // Enable plan mode (required for the gate check to run)
     agent.set_plan_mode(true, Some(&temp_path.to_string_lossy()));
-    
+
     // Create an unapproved plan for this session
     let mut plan = Plan::new("test-plan");
     plan.items.push(PlanItem {
@@ -925,29 +1005,38 @@ async fn test_plan_approval_gate_blocks_unapproved_changes() {
         notes: None,
     });
     // Note: NOT calling plan.approve() - plan is unapproved
-    
+
     write_plan(session_id, &plan).expect("Failed to write plan");
-    
+
     // Execute task - the LLM will try to write a file
-    let result = agent.execute_task(
-        "Write a new file",
-        None,  // language
-        false  // auto_execute
-    ).await;
-    
-    assert!(result.is_ok(), "Task should complete (with blocking message): {:?}", result.err());
-    
+    let result = agent
+        .execute_task(
+            "Write a new file",
+            None,  // language
+            false, // auto_execute
+        )
+        .await;
+
+    assert!(
+        result.is_ok(),
+        "Task should complete (with blocking message): {:?}",
+        result.err()
+    );
+
     // The new file may or may not exist depending on whether write_file ran before the gate,
     // but the gate must NOT delete/revert it. If it exists, that's fine.
     // The important thing is the blocking message was returned.
-    
+
     // Check that the blocking message was returned
     let history = &agent.get_context_window().conversation_history;
     let has_blocking_message = history
         .iter()
         .any(|m| m.content.contains("IMPLEMENTATION BLOCKED"));
-    
-    assert!(has_blocking_message, "Should have blocking message in context");
+
+    assert!(
+        has_blocking_message,
+        "Should have blocking message in context"
+    );
 }
 
 /// Test: JSON fallback stuttered duplicate tool calls - first executes, second deduped
@@ -979,14 +1068,22 @@ async fn test_json_fallback_stuttered_duplicate_tool_calls() {
     // Should have exactly one tool result (not two)
     let tool_result_count = history
         .iter()
-        .filter(|m| matches!(m.role, MessageRole::User) && m.content.contains("Tool result:") && m.content.contains("stutter_test"))
+        .filter(|m| {
+            matches!(m.role, MessageRole::User)
+                && m.content.contains("Tool result:")
+                && m.content.contains("stutter_test")
+        })
         .count();
-    assert_eq!(tool_result_count, 1, "Should have exactly 1 tool result, got {}", tool_result_count);
+    assert_eq!(
+        tool_result_count, 1,
+        "Should have exactly 1 tool result, got {}",
+        tool_result_count
+    );
 
     // Should have the follow-up response
-    let has_followup = history
-        .iter()
-        .any(|m| matches!(m.role, MessageRole::Assistant) && m.content.contains("completed successfully"));
+    let has_followup = history.iter().any(|m| {
+        matches!(m.role, MessageRole::Assistant) && m.content.contains("completed successfully")
+    });
     assert!(has_followup, "Follow-up response should be in context");
 
     // CRITICAL: Verify the assistant message does NOT contain raw duplicate JSON tool calls
@@ -1031,9 +1128,17 @@ async fn test_json_fallback_stuttered_duplicate_with_text_prefix() {
     // Should have exactly one tool result
     let tool_result_count = history
         .iter()
-        .filter(|m| matches!(m.role, MessageRole::User) && m.content.contains("Tool result:") && m.content.contains("prefixed_stutter"))
+        .filter(|m| {
+            matches!(m.role, MessageRole::User)
+                && m.content.contains("Tool result:")
+                && m.content.contains("prefixed_stutter")
+        })
         .count();
-    assert_eq!(tool_result_count, 1, "Should have exactly 1 tool result, got {}", tool_result_count);
+    assert_eq!(
+        tool_result_count, 1,
+        "Should have exactly 1 tool result, got {}",
+        tool_result_count
+    );
 }
 
 /// Test: Two different JSON tool calls in one response should BOTH execute
@@ -1073,15 +1178,22 @@ async fn test_json_fallback_two_different_tool_calls_both_execute() {
     let history = &agent.get_context_window().conversation_history;
 
     // Should have tool results for both calls
-    let first_result = history
-        .iter()
-        .any(|m| matches!(m.role, MessageRole::User) && m.content.contains("Tool result:") && m.content.contains("first_call"));
-    let second_result = history
-        .iter()
-        .any(|m| matches!(m.role, MessageRole::User) && m.content.contains("Tool result:") && m.content.contains("second_call"));
+    let first_result = history.iter().any(|m| {
+        matches!(m.role, MessageRole::User)
+            && m.content.contains("Tool result:")
+            && m.content.contains("first_call")
+    });
+    let second_result = history.iter().any(|m| {
+        matches!(m.role, MessageRole::User)
+            && m.content.contains("Tool result:")
+            && m.content.contains("second_call")
+    });
 
     assert!(first_result, "First tool call should have been executed");
-    assert!(second_result, "Second (different) tool call should also have been executed");
+    assert!(
+        second_result,
+        "Second (different) tool call should also have been executed"
+    );
 }
 
 /// Test: Cross-turn same tool call should still execute (not be deduped as DUP IN MSG)
@@ -1111,20 +1223,36 @@ async fn test_cross_turn_same_tool_call_executes() {
 
     // First task
     let result1 = agent.execute_task("Run the command", None, false).await;
-    assert!(result1.is_ok(), "First task should succeed: {:?}", result1.err());
+    assert!(
+        result1.is_ok(),
+        "First task should succeed: {:?}",
+        result1.err()
+    );
 
     // Second task - same tool call but new user message
     let result2 = agent.execute_task("Run it again", None, false).await;
-    assert!(result2.is_ok(), "Second task should succeed: {:?}", result2.err());
+    assert!(
+        result2.is_ok(),
+        "Second task should succeed: {:?}",
+        result2.err()
+    );
 
     let history = &agent.get_context_window().conversation_history;
 
     // Should have two tool results (one per task)
     let tool_result_count = history
         .iter()
-        .filter(|m| matches!(m.role, MessageRole::User) && m.content.contains("Tool result:") && m.content.contains("cross_turn_test"))
+        .filter(|m| {
+            matches!(m.role, MessageRole::User)
+                && m.content.contains("Tool result:")
+                && m.content.contains("cross_turn_test")
+        })
         .count();
-    assert_eq!(tool_result_count, 2, "Should have 2 tool results (one per turn), got {}", tool_result_count);
+    assert_eq!(
+        tool_result_count, 2,
+        "Should have 2 tool results (one per turn), got {}",
+        tool_result_count
+    );
 }
 
 /// Test: Native polling tool (research_status) called with identical args across
@@ -1159,7 +1287,9 @@ async fn test_native_polling_tool_not_deduplicated_across_turns() {
     // Single execute_task: model calls research_status twice via auto-continue,
     // then produces text. Before the fix, the second research_status call would
     // be falsely deduplicated as DUP IN MSG, causing "No response received".
-    let result = agent.execute_task("Check research status", None, false).await;
+    let result = agent
+        .execute_task("Check research status", None, false)
+        .await;
     assert!(result.is_ok(), "Task should succeed: {:?}", result.err());
 
     let history = &agent.get_context_window().conversation_history;
@@ -1182,8 +1312,119 @@ async fn test_native_polling_tool_not_deduplicated_across_turns() {
         .flat_map(|m| m.tool_calls.iter())
         .filter(|tc| tc.name == "research_status")
         .collect();
-    assert_eq!(research_tool_calls.len(), 2, "Should have 2 research_status tool calls stored");
-    assert_ne!(research_tool_calls[0].id, research_tool_calls[1].id, "Tool call IDs should differ");
+    assert_eq!(
+        research_tool_calls.len(),
+        2,
+        "Should have 2 research_status tool calls stored"
+    );
+    assert_ne!(
+        research_tool_calls[0].id, research_tool_calls[1].id,
+        "Tool call IDs should differ"
+    );
+}
+
+/// Test: identical native tool call is allowed again later in the same turn
+/// if a different tool executed in between.
+///
+/// This reproduces the W1 strict probe failure where Gemini legitimately asked
+/// to rerun the same pytest shell command after a file edit. Turn-wide
+/// fingerprint suppression incorrectly skipped the second shell call and then
+/// reported "No response received from the model."
+#[tokio::test]
+async fn test_native_tool_only_final_chunk_allows_repeat_after_intervening_tool() {
+    fn final_native_tool_chunk(id: &str, tool: &str, args: serde_json::Value) -> MockChunk {
+        MockChunk {
+            content: String::new(),
+            finished: true,
+            tool_calls: Some(vec![ToolCall {
+                id: id.to_string(),
+                tool: tool.to_string(),
+                args,
+            }]),
+            stop_reason: Some("tool_use".to_string()),
+            tool_call_streaming: None,
+        }
+    }
+
+    let shell_a = serde_json::json!({ "command": "printf first_probe" });
+    let shell_b = serde_json::json!({ "command": "printf middle_probe" });
+
+    let provider = MockProvider::new()
+        .with_native_tool_calling(true)
+        .with_response(MockResponse::custom(
+            vec![
+                MockChunk::tool_streaming("shell"),
+                final_native_tool_chunk("tool_first", "shell", shell_a.clone()),
+            ],
+            Usage {
+                prompt_tokens: 100,
+                completion_tokens: 50,
+                total_tokens: 150,
+                cache_creation_tokens: 0,
+                cache_read_tokens: 0,
+            },
+        ))
+        .with_response(MockResponse::custom(
+            vec![
+                MockChunk::tool_streaming("shell"),
+                final_native_tool_chunk("tool_middle", "shell", shell_b.clone()),
+            ],
+            Usage {
+                prompt_tokens: 100,
+                completion_tokens: 50,
+                total_tokens: 150,
+                cache_creation_tokens: 0,
+                cache_read_tokens: 0,
+            },
+        ))
+        .with_response(MockResponse::custom(
+            vec![
+                MockChunk::tool_streaming("shell"),
+                final_native_tool_chunk("tool_first_again", "shell", shell_a.clone()),
+            ],
+            Usage {
+                prompt_tokens: 100,
+                completion_tokens: 50,
+                total_tokens: 150,
+                cache_creation_tokens: 0,
+                cache_read_tokens: 0,
+            },
+        ))
+        .with_default_response(MockResponse::text("Done."));
+
+    let (mut agent, _temp_dir) = create_agent_with_mock(provider).await;
+
+    let result = agent
+        .execute_task(
+            "Run the same check again after an intervening tool",
+            None,
+            false,
+        )
+        .await;
+    assert!(result.is_ok(), "Task should succeed: {:?}", result.err());
+
+    let history = &agent.get_context_window().conversation_history;
+
+    let shell_tool_calls: Vec<_> = history
+        .iter()
+        .filter(|m| matches!(m.role, MessageRole::Assistant))
+        .flat_map(|m| m.tool_calls.iter())
+        .filter(|tc| tc.name == "shell")
+        .collect();
+    assert_eq!(
+        shell_tool_calls.len(),
+        3,
+        "Expected all 3 shell tool calls to execute, including the repeated command after an intervening tool"
+    );
+
+    let first_probe_runs = shell_tool_calls
+        .iter()
+        .filter(|tc| tc.input == shell_a)
+        .count();
+    assert_eq!(
+        first_probe_runs, 2,
+        "The repeated shell command should execute twice"
+    );
 }
 
 /// Test: Three identical tool calls in one response - first executes, rest deduped
@@ -1223,9 +1464,17 @@ async fn test_triple_stuttered_tool_calls() {
     // Should have exactly one tool result
     let tool_result_count = history
         .iter()
-        .filter(|m| matches!(m.role, MessageRole::User) && m.content.contains("Tool result:") && m.content.contains("triple"))
+        .filter(|m| {
+            matches!(m.role, MessageRole::User)
+                && m.content.contains("Tool result:")
+                && m.content.contains("triple")
+        })
         .count();
-    assert_eq!(tool_result_count, 1, "Should have exactly 1 tool result, got {}", tool_result_count);
+    assert_eq!(
+        tool_result_count, 1,
+        "Should have exactly 1 tool result, got {}",
+        tool_result_count
+    );
 
     // Verify no assistant message has more than 1 tool call JSON pattern
     for (i, msg) in history.iter().enumerate() {
@@ -1234,7 +1483,8 @@ async fn test_triple_stuttered_tool_calls() {
             assert!(
                 count <= 1,
                 "Assistant message [{}] contains {} tool call patterns (should be 0 or 1)",
-                i, count
+                i,
+                count
             );
         }
     }
@@ -1302,7 +1552,10 @@ async fn test_tool_call_input_tokens_tracked_in_context_window() {
             i + 1,
             "  - id: I1\n    description: Test item with lots of detail about the recognizer implementation including token types and obligation handling\n    state: doing\n    touches: [src/recognize.rs, src/token.rs, src/obligation.rs, src/grammar.rs]\n    checks:\n      happy:\n        desc: All forms recognized correctly\n        target: recognize::tests\n".repeat(60)
         );
-        let mut msg = Message::new(MessageRole::Assistant, format!("Updating plan revision {}.", i + 1));
+        let mut msg = Message::new(
+            MessageRole::Assistant,
+            format!("Updating plan revision {}.", i + 1),
+        );
         msg.tool_calls.push(MessageToolCall {
             id: format!("toolu_plan_{}", i),
             name: "plan_write".to_string(),
@@ -1552,7 +1805,10 @@ async fn test_1pct_buffer_prevents_prompt_too_long_error() {
         // Tool result
         let mut result = Message::new(
             MessageRole::User,
-            format!("Tool result: Applied 1 hunk to src/module_{}/recognizer.rs", i),
+            format!(
+                "Tool result: Applied 1 hunk to src/module_{}/recognizer.rs",
+                i
+            ),
         );
         result.tool_result_id = Some(format!("toolu_{:04}", i));
         cw.add_message(result);
@@ -1571,7 +1827,10 @@ async fn test_1pct_buffer_prevents_prompt_too_long_error() {
                 raw_percentage < 100.0,
                 "When crossing 100% of buffered limit, should still be under raw 200k. \
                  Buffered: {:.2}%, Raw: {:.2}%, used: {}, buffered_total: {}, raw_total: 200000",
-                pct, raw_percentage, cw.used_tokens, cw.total_tokens,
+                pct,
+                raw_percentage,
+                cw.used_tokens,
+                cw.total_tokens,
             );
 
             // The gap between raw and buffered should be the ~1% buffer
@@ -1595,7 +1854,9 @@ async fn test_1pct_buffer_prevents_prompt_too_long_error() {
     assert!(
         cw.percentage_used() > 100.0,
         "Should have exceeded the buffered limit. Percentage: {:.1}%, used: {}, total: {}",
-        cw.percentage_used(), cw.used_tokens, cw.total_tokens,
+        cw.percentage_used(),
+        cw.used_tokens,
+        cw.total_tokens,
     );
 
     // But we should NOT have exceeded the raw 200k limit by much (if at all)

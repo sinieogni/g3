@@ -136,6 +136,7 @@ impl OpenAIProvider {
     ) -> Option<Usage> {
         let mut buffer = String::new();
         let mut accumulated_content = String::new();
+        let mut accumulated_reasoning = String::new();
         let mut accumulated_usage: Option<Usage> = None;
         let mut current_tool_calls: Vec<OpenAIStreamingToolCall> = Vec::new();
 
@@ -187,6 +188,11 @@ impl OpenAIProvider {
                                         usage: accumulated_usage.clone(),
                                         stop_reason: None, // TODO: Extract from OpenAI response
                                         tool_call_streaming: None,
+                                        reasoning_content: if accumulated_reasoning.is_empty() {
+                                            None
+                                        } else {
+                                            Some(accumulated_reasoning.clone())
+                                        },
                                     };
                                     let _ = tx.send(Ok(final_chunk)).await;
                                 }
@@ -199,6 +205,10 @@ impl OpenAIProvider {
                                 Ok(chunk_data) => {
                                     // Handle content
                                     for choice in &chunk_data.choices {
+                                        if let Some(reasoning) = &choice.delta.reasoning_content {
+                                            accumulated_reasoning.push_str(reasoning);
+                                        }
+
                                         if let Some(content) = &choice.delta.content {
                                             accumulated_content.push_str(content);
 
@@ -283,6 +293,14 @@ impl OpenAIProvider {
         };
 
         let final_chunk = make_final_chunk(tool_calls, accumulated_usage.clone());
+        let final_chunk = CompletionChunk {
+            reasoning_content: if accumulated_reasoning.is_empty() {
+                None
+            } else {
+                Some(accumulated_reasoning)
+            },
+            ..final_chunk
+        };
         let _ = tx.send(Ok(final_chunk)).await;
 
         accumulated_usage
@@ -508,20 +526,114 @@ mod tests {
         assert_eq!(body["reasoning"]["effort"], json!("high"));
         assert_eq!(body["reasoning"]["exclude"], json!(true));
     }
+
+    #[test]
+    fn convert_messages_preserves_assistant_tool_calls() {
+        let mut assistant = Message::new(MessageRole::Assistant, String::new());
+        assistant.tool_calls.push(crate::MessageToolCall {
+            id: "call_123".to_string(),
+            name: "plan_read".to_string(),
+            input: json!({}),
+        });
+
+        let messages = convert_messages(&[assistant]);
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0]["role"], json!("assistant"));
+        assert_eq!(messages[0]["content"], serde_json::Value::Null);
+        assert_eq!(messages[0]["tool_calls"][0]["id"], json!("call_123"));
+        assert_eq!(
+            messages[0]["tool_calls"][0]["function"]["name"],
+            json!("plan_read")
+        );
+        assert_eq!(
+            messages[0]["tool_calls"][0]["function"]["arguments"],
+            json!("{}")
+        );
+    }
+
+    #[test]
+    fn convert_messages_preserves_tool_results() {
+        let mut result = Message::new(MessageRole::User, "empty".to_string());
+        result.tool_result_id = Some("call_123".to_string());
+
+        let messages = convert_messages(&[result]);
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0]["role"], json!("tool"));
+        assert_eq!(messages[0]["tool_call_id"], json!("call_123"));
+        assert_eq!(messages[0]["content"], json!("empty"));
+    }
+
+    #[test]
+    fn convert_messages_preserves_assistant_reasoning_content() {
+        let mut assistant = Message::new(MessageRole::Assistant, String::new());
+        assistant.reasoning_content = Some("hidden chain".to_string());
+
+        let messages = convert_messages(&[assistant]);
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0]["role"], json!("assistant"));
+        assert_eq!(messages[0]["reasoning_content"], json!("hidden chain"));
+    }
 }
 
 fn convert_messages(messages: &[Message]) -> Vec<serde_json::Value> {
     messages
         .iter()
-        .map(|msg| {
-            json!({
-                "role": match msg.role {
-                    MessageRole::System => "system",
-                    MessageRole::User => "user",
-                    MessageRole::Assistant => "assistant",
-                },
-                "content": msg.content,
-            })
+        .map(|msg| match msg.role {
+            MessageRole::System => {
+                json!({
+                    "role": "system",
+                    "content": msg.content,
+                })
+            }
+            MessageRole::User => {
+                if let Some(tool_result_id) = &msg.tool_result_id {
+                    json!({
+                        "role": "tool",
+                        "tool_call_id": tool_result_id,
+                        "content": msg.content,
+                    })
+                } else {
+                    json!({
+                        "role": "user",
+                        "content": msg.content,
+                    })
+                }
+            }
+            MessageRole::Assistant => {
+                let mut value = json!({
+                    "role": "assistant",
+                    "content": if msg.tool_calls.is_empty() {
+                        json!(msg.content)
+                    } else if msg.content.trim().is_empty() {
+                        serde_json::Value::Null
+                    } else {
+                        json!(msg.content)
+                    },
+                });
+
+                if !msg.tool_calls.is_empty() {
+                    value["tool_calls"] = json!(msg
+                        .tool_calls
+                        .iter()
+                        .map(|tc| {
+                            json!({
+                                "id": tc.id,
+                                "type": "function",
+                                "function": {
+                                    "name": tc.name,
+                                    "arguments": tc.input.to_string(),
+                                }
+                            })
+                        })
+                        .collect::<Vec<_>>());
+                }
+
+                if let Some(reasoning_content) = &msg.reasoning_content {
+                    value["reasoning_content"] = json!(reasoning_content);
+                }
+
+                value
+            }
         })
         .collect()
 }
@@ -558,6 +670,8 @@ struct OpenAIChoice {
 #[derive(Debug, Deserialize)]
 struct OpenAIMessage {
     content: Option<String>,
+    #[serde(default, alias = "reasoning", alias = "reasoning_content")]
+    reasoning_content: Option<String>,
     #[serde(default)]
     tool_calls: Option<Vec<OpenAIToolCall>>,
 }
@@ -631,6 +745,8 @@ struct OpenAIStreamChoice {
 #[derive(Debug, Deserialize)]
 struct OpenAIDelta {
     content: Option<String>,
+    #[serde(default, alias = "reasoning", alias = "reasoning_content")]
+    reasoning_content: Option<String>,
     #[serde(default)]
     tool_calls: Option<Vec<OpenAIDeltaToolCall>>,
 }

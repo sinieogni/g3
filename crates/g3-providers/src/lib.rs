@@ -127,6 +127,12 @@ pub struct Message {
     /// instead of plain text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_result_id: Option<String>,
+    /// Provider-specific hidden reasoning content for intra-turn tool roundtrips.
+    /// This is preserved only when a provider requires it during a tool loop
+    /// (for example DeepSeek thinking mode) and should be stripped before the
+    /// next user turn to avoid context bloat and leakage.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_content: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -242,6 +248,9 @@ pub struct CompletionChunk {
     pub stop_reason: Option<String>,
     /// Tool call currently being streamed (name only, for UI hint)
     pub tool_call_streaming: Option<String>,
+    /// Hidden reasoning content streamed separately from visible content.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_content: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -301,6 +310,7 @@ impl Message {
             cache_control: None,
             tool_calls: Vec::new(),
             tool_result_id: None,
+            reasoning_content: None,
         }
     }
 
@@ -319,6 +329,7 @@ impl Message {
             cache_control: Some(cache_control),
             tool_calls: Vec::new(),
             tool_result_id: None,
+            reasoning_content: None,
         }
     }
 
@@ -333,6 +344,7 @@ impl Message {
             cache_control: None,
             tool_calls: Vec::new(),
             tool_result_id: None,
+            reasoning_content: None,
         }
     }
 
